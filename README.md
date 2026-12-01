@@ -26,7 +26,7 @@ Built for multi-monitor Windows 11 setups: changing resolution uses a CCD **sour
 
 ## Install
 
-1. Download `Resolution_Context_Menu_V2.bat`.
+1. Download [`Resolution_Context_Menu_V2.bat`](https://github.com/neonekki/resolution-context-menu/raw/refs/heads/main/Resolution_Context_Menu_V2.bat).
 2. Double-click it.
 3. Choose **[1] On**. The first run compiles the helper, which takes a few seconds.
 4. Right-click the desktop → **Resolution**.
