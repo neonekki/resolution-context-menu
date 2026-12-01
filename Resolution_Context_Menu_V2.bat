@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 set "SELF=%~f0"
-set "VERSION=2.1.0"
+set "VERSION=2.1.1"
 
 :: ===== EDIT THIS: default resolutions (WIDTHxHEIGHT, separated by spaces) =====
 set "DEFAULT=1920x1080 1728x1080 1568x1080 1440x1080 1280x960 1280x882"
@@ -323,7 +323,7 @@ using Microsoft.Win32;
 public static class Program
 {
     const string AppName = "Resolution";
-    const string Version = "2.1.0";
+    const string Version = "2.1.1";
     const string SettingsKey = @"Software\Resolution";
     const string MenuName = "Resolution";
     const string MenuParent = @"Software\Classes\Directory\Background\shell";
@@ -1611,8 +1611,6 @@ public static class Program
                         AddVerb(shell, "901", "Console Mode On" + (consoleOn ? " X" : ""), icons.Console, "\"" + exe + "\" console on");
                         AddVerb(shell, "902", "Console Mode Off" + (!consoleOn ? " X" : ""), icons.Console, "\"" + exe + "\" console off");
                     }
-                    AddVerb(shell, "801", "Fast switching (default)" + (fastMethod ? " X" : ""), null, "\"" + exe + "\" method fast");
-                    AddVerb(shell, "802", "Legacy driver (experimental)" + (!fastMethod ? " X" : ""), null, "\"" + exe + "\" method legacy");
                 }
             }
         }
@@ -1702,9 +1700,6 @@ public static class Program
                     UpdateVerbCaption(shell, "901", "Console Mode On" + (consoleOn ? " X" : ""));
                     UpdateVerbCaption(shell, "902", "Console Mode Off" + (!consoleOn ? " X" : ""));
                 }
-                bool fastMethod = SwitchingMethod == "fast";
-                UpdateVerbCaption(shell, "801", "Fast switching (default)" + (fastMethod ? " X" : ""));
-                UpdateVerbCaption(shell, "802", "Legacy driver (experimental)" + (!fastMethod ? " X" : ""));
             }
             SHChangeNotify(0x08000000, 0x1000, IntPtr.Zero, IntPtr.Zero);
             return 0;

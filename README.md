@@ -1,4 +1,4 @@
-# Resolution Context Menu for Windows (V2.1.0)
+# Resolution Context Menu for Windows (V2.1.1)
 
 Adds a **Resolution** submenu to the Windows desktop right-click menu. It switches resolution instantly, provides a one-click **Console Mode**, and can turn monitor devices on or off.
 
@@ -79,12 +79,9 @@ The helper supports two resolution switching methods:
 - **Fast (default)** — Uses CCD (QueryDisplayConfig / SetDisplayConfig) to change only the desktop source surface (width/height). The monitor's target timing is untouched, so other displays do not blink or retrain. This matches how Windows Settings changes resolution. Selected automatically when the current target timing can host the requested size.
 - **Legacy (experimental)** — Forces a driver-level mode change via `ChangeDisplaySettingsEx`, matching the original V1 behavior. This changes the monitor's active timing and will cause a brief blink/retrain. Useful if the fast path cannot produce a specific mode, or for comparison.
 
-The method is persisted in `HKCU\Software\Resolution\Method` and can be changed via:
-- The installer menu `[6] Method`
+The method is selected in the **installer** (option `[6] Method`), not in the context menu. The choice is persisted in `HKCU\Software\Resolution\Method` and can also be changed via:
 - Command line: `Resolution_Context_Menu_V2.bat method fast|legacy|status`
 - Direct helper: `%LOCALAPPDATA%\Resolution\Resolution.exe method fast|legacy|status`
-
-The menu shows an `X` marker next to the active method.
 
 ## How it works
 
