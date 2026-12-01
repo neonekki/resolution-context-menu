@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 set "SELF=%~f0"
-set "VERSION=2.0.3"
+set "VERSION=2.1.0"
 
 :: ===== EDIT THIS: default resolutions (WIDTHxHEIGHT, separated by spaces) =====
 set "DEFAULT=1920x1080 1728x1080 1568x1080 1440x1080 1280x960 1280x882"
@@ -26,6 +26,7 @@ set "S=HKCU\Software\Resolution"
 if /i "%~1"=="uninstall" goto uninstall
 if /i "%~1"=="mon" goto cli_mon
 if /i "%~1"=="console" goto cli_console
+if /i "%~1"=="method" goto cli_method
 if /i "%~1"=="install" goto cli_install
 if "%~1"=="" goto menu
 
@@ -49,10 +50,12 @@ echo   [2] Off     - remove it from the desktop right-click menu
 echo   [3] Pick    - choose resolutions from a list of popular ones
 echo   [4] Reset   - go back to the default list in this file
 echo   [5] Console - show or hide the Console Mode entries (now !CSTATE!)
-echo   [6] Exit
+echo   [6] Method  - choose switching method (fast/legacy)
+echo   [7] Exit
 echo.
-choice /c 123456 /n /m " Select: "
-if errorlevel 6 goto end
+choice /c 1234567 /n /m " Select: "
+if errorlevel 7 goto end
+if errorlevel 6 goto method_toggle
 if errorlevel 5 goto console_toggle
 if errorlevel 4 goto reset
 if errorlevel 3 goto pick
@@ -123,6 +126,22 @@ echo.
 if "!CONSOLE!"=="1" (echo Console Mode entries will be shown.) else (echo Console Mode entries will be hidden.)
 echo Rebuilding the menu...
 goto do_install
+
+:method_toggle
+call :readmethod
+if "!METHOD!"=="legacy" (set "METHOD=fast") else (set "METHOD=legacy")
+reg add "%S%" /v Method /t REG_SZ /d !METHOD! /f >nul
+if errorlevel 1 goto registry_failed
+echo.
+if "!METHOD!"=="legacy" (echo Legacy driver mode selected (experimental).) else (echo Fast switching selected (default).)
+echo Rebuilding the menu...
+goto do_install
+
+:readmethod
+set "MVAL="
+for /f "tokens=3" %%a in ('reg query "%S%" /v Method 2^>nul') do set "MVAL=%%a"
+if not defined MVAL (set "METHOD=fast") else if /i "!MVAL!"=="legacy" (set "METHOD=legacy") else (set "METHOD=fast")
+exit /b
 
 :: ---- install / update ----
 :do_install
@@ -203,6 +222,12 @@ exit /b %errorlevel%
 call :ensure
 if errorlevel 1 goto fatal
 start "" /wait "%EXE%" console %~2
+exit /b %errorlevel%
+
+:cli_method
+call :ensure
+if errorlevel 1 goto fatal
+start "" /wait "%EXE%" method %~2 %~3 %~4 %~5 %~6 %~7 %~8 %~9
 exit /b %errorlevel%
 
 :: ---- helper build ----
@@ -298,7 +323,7 @@ using Microsoft.Win32;
 public static class Program
 {
     const string AppName = "Resolution";
-    const string Version = "2.0.3";
+    const string Version = "2.1.0";
     const string SettingsKey = @"Software\Resolution";
     const string MenuName = "Resolution";
     const string MenuParent = @"Software\Classes\Directory\Background\shell";
@@ -697,7 +722,7 @@ public static class Program
         {
             if (args.Length == 0)
             {
-                MessageBoxW(IntPtr.Zero, "Usage:\r\n  Resolution.exe <width> <height>\r\n  Resolution.exe install [--default \"list\"]\r\n  Resolution.exe console on|off|status\r\n  Resolution.exe mon on|off|status\r\n  Resolution.exe uninstall-menu\r\n  Resolution.exe refresh-labels\r\n  Resolution.exe selftest [file]\r\n  Resolution.exe info", AppName, 0x00000040);
+                MessageBoxW(IntPtr.Zero, "Usage:\r\n  Resolution.exe <width> <height>\r\n  Resolution.exe install [--default \"list\"]\r\n  Resolution.exe console on|off|status\r\n  Resolution.exe mon on|off|status\r\n  Resolution.exe method fast|legacy|status\r\n  Resolution.exe uninstall-menu\r\n  Resolution.exe refresh-labels\r\n  Resolution.exe selftest [file]\r\n  Resolution.exe info", AppName, 0x00000040);
                 return 2;
             }
 
@@ -711,6 +736,7 @@ public static class Program
             }
             if (cmd == "info") return InfoCommand(args);
             if (cmd == "refresh-labels") return RefreshLabels();
+            if (cmd == "method") return MethodCommand(args);
             if (cmd == "console") return ConsoleCommand(args);
             if (cmd == "mon") return MonitorCommand(args);
             if (cmd == "set") return SetCommand(args);
@@ -1084,16 +1110,19 @@ public static class Program
                 "If this is a custom resolution, create it in your GPU control panel (NVIDIA / AMD / Intel) first.", logName);
         }
 
-        // If the monitor is already running at least as fast as this resolution's best mode,
-        // only the desktop surface has to change. Windows 10/11 Settings does the same thing,
-        // which is why its resolution changes are instant and do not retrain the other displays.
-        bool useVirtual = targetW > 0 && targetH > 0 && width <= targetW && height <= targetH &&
+        // Fast method (default): if the monitor's current target timing can host this
+        // size, only the desktop surface changes. Windows 10/11 Settings does the same,
+        // so other displays do not retrain. Legacy mode skips this and forces a
+        // driver-level mode set, matching the original V1 behavior.
+        string method = SwitchingMethod;
+        bool useVirtual = method == "fast" && targetW > 0 && targetH > 0 &&
+                          width <= targetW && height <= targetH &&
                           targetHz + 0.5 >= (double)maxHz;
 
         Log(logName, "target " + width + "x" + height + " on " + friendly + " [" + gdi + "]" +
             "; current " + oldW + "x" + oldH + " at " + oldX + "," + oldY +
             "; target mode " + targetW + "x" + targetH + "@" + Math.Round(targetHz, 2) +
-            "; maxHz " + maxHz + "; virtual=" + useVirtual +
+            "; maxHz " + maxHz + "; virtual=" + useVirtual + "; method=" + method +
             "; query=" + queryMs + "ms max=" + maxMs + "ms");
 
         if (useVirtual)
@@ -1129,8 +1158,9 @@ public static class Program
             Log(logName, "virtual change failed; trying a driver mode change");
         }
 
-        // Driver-level fallback. This changes the monitor timing, so it is expected to blink,
-        // but it is only used when the fast path cannot produce the requested mode.
+        // Driver-level path. It changes the monitor timing, so it is expected to blink.
+        // Used when the legacy method is selected, or when the fast path cannot
+        // produce the requested mode.
         int fallback = LegacySet(gdi, width, height, identity, logName);
         if (fallback == 0) return 0;
         return ShowError("Could not switch to " + width + "x" + height + ".\r\n\r\n" +
@@ -1208,6 +1238,7 @@ public static class Program
             sb.AppendLine("admin=" + IsAdministrator());
             sb.AppendLine("monitorsOn=" + GetMonitorState());
             sb.AppendLine("consoleMode=" + ConsoleStatus());
+            sb.AppendLine("method=" + SwitchingMethod);
             sb.AppendLine("primaryGdi=" + PrimaryGdiName());
             PATH_INFO[] paths;
             MODE_INFO[] modes;
@@ -1458,6 +1489,32 @@ public static class Program
             key.SetValue(name, value);
     }
 
+    static string SwitchingMethod
+    {
+        get
+        {
+            object v = GetSetting("Method");
+            if (v == null) return "fast";
+            return string.Equals(v.ToString(), "legacy", StringComparison.OrdinalIgnoreCase) ? "legacy" : "fast";
+        }
+    }
+
+    static int MethodCommand(string[] args)
+    {
+        string action = args.Length >= 2 ? args[1].ToLowerInvariant() : "status";
+        if (action == "status")
+        {
+            try { File.WriteAllText(LogPath("method.txt"), SwitchingMethod); } catch { }
+            return 0;
+        }
+        if (action != "fast" && action != "legacy")
+            return ShowError("Usage: Resolution.exe method fast|legacy|status", "install.log");
+        SetSetting("Method", action);
+        Log("install.log", "switching method set to " + action + (action == "legacy" ? " (experimental)" : " (default)"));
+        RefreshLabels();
+        return 0;
+    }
+
     static int Install(string[] args)
     {
         const string logName = "install.log";
@@ -1511,6 +1568,7 @@ public static class Program
         bool showConsole = ConsoleEntriesEnabled;
         bool monitorOn = GetMonitorState();
         bool consoleOn = ConsoleStatus() == 1;
+        bool fastMethod = SwitchingMethod == "fast";
         string exe = ExePath;
         string key = ActiveMenuKey;
         string leaf = key.Substring(key.LastIndexOf('\\') + 1);
@@ -1553,6 +1611,8 @@ public static class Program
                         AddVerb(shell, "901", "Console Mode On" + (consoleOn ? " X" : ""), icons.Console, "\"" + exe + "\" console on");
                         AddVerb(shell, "902", "Console Mode Off" + (!consoleOn ? " X" : ""), icons.Console, "\"" + exe + "\" console off");
                     }
+                    AddVerb(shell, "801", "Fast switching (default)" + (fastMethod ? " X" : ""), null, "\"" + exe + "\" method fast");
+                    AddVerb(shell, "802", "Legacy driver (experimental)" + (!fastMethod ? " X" : ""), null, "\"" + exe + "\" method legacy");
                 }
             }
         }
@@ -1591,6 +1651,7 @@ public static class Program
         summary.AppendLine("Display icon:  " + icons.Display);
         summary.AppendLine("Monitors icon: " + icons.Monitor);
         summary.AppendLine("Console mode: " + (showConsole ? "shown" : "hidden"));
+        summary.AppendLine("Switching method: " + (fastMethod ? "fast (default)" : "legacy (experimental)"));
         try { File.WriteAllText(LogPath("install.txt"), summary.ToString(), Encoding.ASCII); } catch { }
         Log(logName, "installed: " + JoinResolutions(resolutions) + " console=" + showConsole + " monitorOn=" + monitorOn + " consoleOn=" + consoleOn);
         return 0;
@@ -1641,6 +1702,9 @@ public static class Program
                     UpdateVerbCaption(shell, "901", "Console Mode On" + (consoleOn ? " X" : ""));
                     UpdateVerbCaption(shell, "902", "Console Mode Off" + (!consoleOn ? " X" : ""));
                 }
+                bool fastMethod = SwitchingMethod == "fast";
+                UpdateVerbCaption(shell, "801", "Fast switching (default)" + (fastMethod ? " X" : ""));
+                UpdateVerbCaption(shell, "802", "Legacy driver (experimental)" + (!fastMethod ? " X" : ""));
             }
             SHChangeNotify(0x08000000, 0x1000, IntPtr.Zero, IntPtr.Zero);
             return 0;
@@ -2367,6 +2431,7 @@ public static class Program
             sb.AppendLine("primary=" + PrimaryGdiName());
             sb.AppendLine("monitors=" + (GetMonitorState() ? "on" : "off"));
             sb.AppendLine("console=" + ConsoleStatus());
+            sb.AppendLine("method=" + SwitchingMethod);
             PATH_INFO[] paths;
             MODE_INFO[] modes;
             int err = Query(QDC_ONLY_ACTIVE_PATHS, out paths, out modes);
@@ -2391,5 +2456,6 @@ public static class Program
         }
     }
 }
+
 
 ::RESOLUTION_V2_END
