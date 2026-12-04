@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 set "SELF=%~f0"
-set "VERSION=2.1.1"
+set "VERSION=2.1.2"
 
 :: ===== EDIT THIS: default resolutions (WIDTHxHEIGHT, separated by spaces) =====
 set "DEFAULT=1920x1080 1728x1080 1568x1080 1440x1080 1280x960 1280x882"
@@ -323,7 +323,7 @@ using Microsoft.Win32;
 public static class Program
 {
     const string AppName = "Resolution";
-    const string Version = "2.1.1";
+    const string Version = "2.1.2";
     const string SettingsKey = @"Software\Resolution";
     const string MenuName = "Resolution";
     const string MenuParent = @"Software\Classes\Directory\Background\shell";
@@ -722,7 +722,7 @@ public static class Program
         {
             if (args.Length == 0)
             {
-                MessageBoxW(IntPtr.Zero, "Usage:\r\n  Resolution.exe <width> <height>\r\n  Resolution.exe install [--default \"list\"]\r\n  Resolution.exe console on|off|status\r\n  Resolution.exe mon on|off|status\r\n  Resolution.exe method fast|legacy|status\r\n  Resolution.exe uninstall-menu\r\n  Resolution.exe refresh-labels\r\n  Resolution.exe selftest [file]\r\n  Resolution.exe info", AppName, 0x00000040);
+                MessageBoxW(IntPtr.Zero, "Usage:\r\n  Resolution.exe <width> <height>\r\n  Resolution.exe install [--default \"list\"]\r\n  Resolution.exe console on|off|status|recover\r\n  Resolution.exe mon on|off|status\r\n  Resolution.exe method fast|legacy|status\r\n  Resolution.exe uninstall-menu\r\n  Resolution.exe refresh-labels\r\n  Resolution.exe selftest [file]\r\n  Resolution.exe info", AppName, 0x00000040);
                 return 2;
             }
 
@@ -1115,6 +1115,10 @@ public static class Program
         // so other displays do not retrain. Legacy mode skips this and forces a
         // driver-level mode set, matching the original V1 behavior.
         string method = SwitchingMethod;
+        // While Console Mode is on, the active topology is temporary. Saving a
+        // resolution change then would also save that reduced topology and bring
+        // back the boot problem this mode is supposed to avoid.
+        bool consoleActive = ConsoleStatus() == 1;
         bool useVirtual = method == "fast" && targetW > 0 && targetH > 0 &&
                           width <= targetW && height <= targetH &&
                           targetHz + 0.5 >= (double)maxHz;
@@ -1123,6 +1127,7 @@ public static class Program
             "; current " + oldW + "x" + oldH + " at " + oldX + "," + oldY +
             "; target mode " + targetW + "x" + targetH + "@" + Math.Round(targetHz, 2) +
             "; maxHz " + maxHz + "; virtual=" + useVirtual + "; method=" + method +
+            "; console=" + consoleActive +
             "; query=" + queryMs + "ms max=" + maxMs + "ms");
 
         if (useVirtual)
@@ -1136,7 +1141,7 @@ public static class Program
             {
                 if (attempt > 0) Thread.Sleep(250);
                 long applyStart = total.ElapsedMilliseconds;
-                err = ApplyConfig(paths, newModes, true);
+                err = ApplyConfig(paths, newModes, !consoleActive);
                 long applyMs = total.ElapsedMilliseconds - applyStart;
                 Log(logName, "virtual set attempt " + attempt + " -> " + err + " " + Win32Text(err) + " apply=" + applyMs + "ms");
                 if (err == 0)
@@ -1913,6 +1918,35 @@ public static class Program
 
     static string ConsoleStatePath { get { return LogPath("console.dat"); } }
 
+    const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+    const string RunOnceValue = "ResolutionConsoleRecover";
+
+    static void SetRunOnce()
+    {
+        try
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunOnceKey))
+            {
+                if (key == null) return;
+                key.SetValue(RunOnceValue, "\"" + ExePath + "\" console recover", RegistryValueKind.String);
+            }
+            Log("console.log", "runonce set: console recover");
+        }
+        catch (Exception ex) { Log("console.log", "runonce set failed: " + ex.Message); }
+    }
+
+    static void RemoveRunOnce()
+    {
+        try
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunOnceKey, true))
+            {
+                if (key != null) key.DeleteValue(RunOnceValue, false);
+            }
+        }
+        catch { }
+    }
+
     static long BootTicks()
     {
         return DateTime.UtcNow.Ticks - (long)(GetTickCount64() * 10000UL);
@@ -2170,10 +2204,11 @@ public static class Program
             PATH_INFO[] savedPaths;
             MODE_INFO[] savedModes;
             long boot;
-            if (!File.Exists(ConsoleStatePath)) return 0;
+            if (!File.Exists(ConsoleStatePath)) { RemoveRunOnce(); return 0; }
             if (!LoadState(ConsoleStatePath, out id, out savedPaths, out savedModes, out boot) || string.IsNullOrEmpty(id))
             {
                 DeleteState();
+                RemoveRunOnce();
                 return 0;
             }
             PATH_INFO[] paths;
@@ -2183,6 +2218,7 @@ public static class Program
             {
                 // The disabled display is active again, so the saved state is stale.
                 DeleteState();
+                RemoveRunOnce();
                 return 0;
             }
             return 1;
@@ -2235,15 +2271,23 @@ public static class Program
             int keep = ChooseKeep(paths, modes, disable);
             if (keep < 0) return Fail("Could not choose a display to keep", 0);
 
-            if (!SaveState(ConsoleStatePath, Identity(paths[disable]), paths, modes))
+            string disabledId = Identity(paths[disable]);
+            if (!SaveState(ConsoleStatePath, disabledId, paths, modes))
                 return Fail("Could not save the current display layout", 0);
+            SetRunOnce();
 
             MODE_INFO[] newModes;
             PATH_INFO[] newPaths = BuildRemaining(paths, modes, disable, keep, out newModes);
-            err = ApplyConsoleConfig(newPaths, newModes, true);
+
+            // Console Mode is a temporary layout: never save it to the Windows display
+            // database. Saving it used to make the next boot come up with this display
+            // powered off, and some monitors would then stop responding to detection
+            // until their EDID was reset. With no save, a reboot returns to the normal
+            // layout automatically.
+            err = ApplyConsoleConfig(newPaths, newModes, false);
             if (err == 0)
             {
-                if (!DisplayActive(Identity(paths[disable])))
+                if (!DisplayActive(disabledId))
                 {
                     LastMessage = "Console Mode is on. " + FriendlyName(paths[keep]) + " is now the main display.";
                     LastDetail = LastMessage;
@@ -2259,8 +2303,8 @@ public static class Program
             // One retry is enough; the driver sometimes refuses the first topology change
             // after a boot or a monitor wake.
             Thread.Sleep(350);
-            err = ApplyConsoleConfig(newPaths, newModes, true);
-            if (err == 0 && !DisplayActive(Identity(paths[disable])))
+            err = ApplyConsoleConfig(newPaths, newModes, false);
+            if (err == 0 && !DisplayActive(disabledId))
             {
                 LastMessage = "Console Mode is on. " + FriendlyName(paths[keep]) + " is now the main display.";
                 LastDetail = LastMessage;
@@ -2277,6 +2321,141 @@ public static class Program
         }
     }
 
+    static string SourceKey(PATH_INFO path)
+    {
+        return path.sourceInfo.adapterId.LowPart + ":" + path.sourceInfo.adapterId.HighPart + ":" + path.sourceInfo.id;
+    }
+
+    static int RestoreSavedDisplay(string savedId, string logName)
+    {
+        PATH_INFO[] activePaths;
+        MODE_INFO[] activeModes;
+        int err = Query(QDC_ONLY_ACTIVE_PATHS, out activePaths, out activeModes);
+        if (err != 0) return err;
+        if (FindByIdentity(activePaths, savedId) >= 0) return 0;
+
+        PATH_INFO[] allPaths;
+        MODE_INFO[] allModes;
+        err = Query(QDC_ALL_PATHS, out allPaths, out allModes);
+        if (err != 0) return err;
+
+        HashSet<string> usedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < activePaths.Length; i++) usedSources.Add(SourceKey(activePaths[i]));
+
+        // Pick an available path for the saved display. Prefer a source that no
+        // active display is using, so the result is extended instead of cloned.
+        int candidate = -1;
+        int fallback = -1;
+        for (int i = 0; i < allPaths.Length; i++)
+        {
+            if ((allPaths[i].flags & 1) != 0) continue;
+            if (allPaths[i].targetInfo.targetAvailable == 0) continue;
+            if (!string.Equals(TargetPath(allPaths[i]), savedId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (fallback < 0) fallback = i;
+            if (!usedSources.Contains(SourceKey(allPaths[i]))) { candidate = i; break; }
+        }
+        if (candidate < 0) candidate = fallback;
+        if (candidate < 0)
+        {
+            Log(logName, "restore  saved display has no available path");
+            return -1;
+        }
+
+        PATH_INFO[] newPaths = new PATH_INFO[activePaths.Length + 1];
+        Array.Copy(activePaths, newPaths, activePaths.Length);
+        PATH_INFO added = allPaths[candidate];
+        added.flags |= 1; // DISPLAYCONFIG_PATH_ACTIVE
+        added.sourceInfo.modeInfoIdx = MODE_IDX_INVALID;
+        added.targetInfo.modeInfoIdx = MODE_IDX_INVALID;
+        newPaths[newPaths.Length - 1] = added;
+
+        err = ApplyConsoleConfig(newPaths, activeModes, true);
+        Log(logName, "restore  rebuilt path set (" + newPaths.Length + " paths) -> " + err + " " + Win32Text(err));
+        return err;
+    }
+
+    static int SaveCurrentConfig(string logName)
+    {
+        PATH_INFO[] paths;
+        MODE_INFO[] modes;
+        int err = Query(QDC_ONLY_ACTIVE_PATHS, out paths, out modes);
+        if (err != 0) return err;
+        err = ApplyConsoleConfig(paths, modes, true);
+        Log(logName, "restore  saved current layout -> " + err + " " + Win32Text(err));
+        return err;
+    }
+
+    static int RecoverAllDisplays(string logName)
+    {
+        PATH_INFO[] allPaths;
+        MODE_INFO[] allModes;
+        int err = Query(QDC_ALL_PATHS, out allPaths, out allModes);
+        if (err != 0) return err;
+
+        Dictionary<string, bool> targets = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < allPaths.Length; i++)
+        {
+            if (allPaths[i].targetInfo.targetAvailable == 0) continue;
+            string id = TargetPath(allPaths[i]);
+            if (string.IsNullOrEmpty(id)) continue;
+            bool active = (allPaths[i].flags & 1) != 0;
+            bool wasActive;
+            if (!targets.TryGetValue(id, out wasActive) || active) targets[id] = active;
+        }
+        int total = 0;
+        int activeCount = 0;
+        foreach (bool active in targets.Values) { total++; if (active) activeCount++; }
+        Log(logName, "recover-all  available targets=" + total + " active=" + activeCount);
+        if (activeCount >= total) return 0;
+
+        err = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_APPLY | SDC_TOPOLOGY_EXTEND | SDC_ALLOW_CHANGES);
+        Log(logName, "recover-all  extend -> " + err + " " + Win32Text(err));
+        if (err == 0)
+        {
+            Thread.Sleep(300);
+            SaveCurrentConfig(logName);
+        }
+        return err;
+    }
+
+    static int RestoreConsoleLayout(string savedId, PATH_INFO[] savedPaths, MODE_INFO[] savedModes, long boot, string logName)
+    {
+        // The saved path data contains adapter LUIDs, which are only valid for the
+        // boot they were captured in. Replaying them after a reboot always fails
+        // with ERROR_INVALID_PARAMETER, so only try the exact replay in the same boot.
+        if (SameBoot(boot))
+        {
+            int exact = ApplyConsoleConfig(savedPaths, savedModes, true);
+            Log(logName, "restore  exact -> " + exact + " " + Win32Text(exact));
+            if (exact == 0 && DisplayActive(savedId)) return 0;
+        }
+        else
+        {
+            Log(logName, "restore  saved layout is from a previous boot; rebuilding");
+        }
+
+        // Return from the temporary topology to the last layout saved in Windows.
+        int database = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
+        Log(logName, "restore  database current -> " + database + " " + Win32Text(database));
+        if (database == 0 && DisplayActive(savedId)) return 0;
+
+        // Add the missing display to whatever is active right now, using fresh
+        // adapter/source ids from the current display configuration.
+        int rebuilt = RestoreSavedDisplay(savedId, logName);
+        if (rebuilt == 0 && DisplayActive(savedId)) return 0;
+
+        // Last resort: enable every connected display in extended mode.
+        int extend = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_APPLY | SDC_TOPOLOGY_EXTEND | SDC_ALLOW_CHANGES);
+        Log(logName, "restore  extend -> " + extend + " " + Win32Text(extend));
+        if (extend == 0 && DisplayActive(savedId))
+        {
+            SaveCurrentConfig(logName);
+            return 0;
+        }
+
+        return rebuilt != 0 ? rebuilt : (database != 0 ? database : extend);
+    }
+
     static int ConsoleOff()
     {
         LastMessage = "";
@@ -2285,6 +2464,7 @@ public static class Program
         {
             if (!File.Exists(ConsoleStatePath))
             {
+                RemoveRunOnce();
                 LastMessage = "Console Mode is already off.";
                 return 1;
             }
@@ -2297,54 +2477,39 @@ public static class Program
             if (!loaded || string.IsNullOrEmpty(savedId))
             {
                 DeleteState();
-                LastMessage = "Console Mode is already off.";
-                return 1;
+                RemoveRunOnce();
+                Log("console.log", "off  saved state is unreadable; enabling every connected display");
+                int recover = RecoverAllDisplays("console.log");
+                if (recover == 0)
+                {
+                    LastMessage = "Console Mode is off. All connected displays are enabled.";
+                    LastDetail = LastMessage;
+                    return 0;
+                }
+                return Fail("Could not restore the display layout", recover);
             }
 
             if (DisplayActive(savedId))
             {
                 // The display is already active again; there is nothing to restore.
                 DeleteState();
+                RemoveRunOnce();
                 LastMessage = "Console Mode is already off.";
                 return 1;
             }
 
-            int lastError = 0;
-            if (loaded)
-            {
-                lastError = ApplyConsoleConfig(savedPaths, savedModes, true);
-                Log("console.log", "off  exact restore -> " + lastError + " " + Win32Text(lastError));
-                if (DisplayActive(savedId))
-                {
-                    DeleteState();
-                    LastMessage = "Console Mode is off. Display layout restored.";
-                    LastDetail = LastMessage;
-                    return 0;
-                }
-            }
-
-            lastError = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_USE_DATABASE_CURRENT | SDC_APPLY | SDC_SAVE_TO_DATABASE);
-            Log("console.log", "off  database current -> " + lastError + " " + Win32Text(lastError));
+            int err = RestoreConsoleLayout(savedId, savedPaths, savedModes, boot, "console.log");
             if (DisplayActive(savedId))
             {
+                SaveCurrentConfig("console.log");
                 DeleteState();
-                LastMessage = "Console Mode is off. Windows display settings restored.";
+                RemoveRunOnce();
+                LastMessage = "Console Mode is off. Display layout restored.";
                 LastDetail = LastMessage;
                 return 0;
             }
 
-            lastError = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero,
-                SDC_TOPOLOGY_EXTEND | SDC_APPLY | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
-            Log("console.log", "off  extend -> " + lastError + " " + Win32Text(lastError));
-            if (DisplayActive(savedId))
-            {
-                DeleteState();
-                LastMessage = "Console Mode is off. Displays extended.";
-                LastDetail = LastMessage;
-                return 0;
-            }
-
-            return Fail("Could not restore the display layout", lastError);
+            return Fail("Could not restore the display layout", err);
         }
         catch (Exception ex)
         {
@@ -2354,10 +2519,77 @@ public static class Program
         }
     }
 
+    static int ConsoleRecover()
+    {
+        LastMessage = "";
+        LastDetail = "";
+        try
+        {
+            if (!File.Exists(ConsoleStatePath))
+            {
+                RemoveRunOnce();
+                LastMessage = "Console Mode is already off.";
+                return 0;
+            }
+
+            string savedId;
+            PATH_INFO[] savedPaths;
+            MODE_INFO[] savedModes;
+            long boot;
+            bool loaded = LoadState(ConsoleStatePath, out savedId, out savedPaths, out savedModes, out boot);
+            if (!loaded || string.IsNullOrEmpty(savedId))
+            {
+                DeleteState();
+                RemoveRunOnce();
+                Log("console.log", "recover  saved state is unreadable; enabling every connected display");
+                int recover = RecoverAllDisplays("console.log");
+                if (recover == 0)
+                {
+                    LastMessage = "Console Mode ended. All connected displays are enabled.";
+                    LastDetail = LastMessage;
+                    return 0;
+                }
+                LastMessage = "Console Mode state was unreadable and the displays could not be restored.";
+                LastDetail = "Windows error " + recover + ": " + Win32Text(recover);
+                return 1;
+            }
+
+            if (DisplayActive(savedId))
+            {
+                DeleteState();
+                RemoveRunOnce();
+                LastMessage = "Console Mode is already off.";
+                LastDetail = LastMessage;
+                return 0;
+            }
+
+            int err = RestoreConsoleLayout(savedId, savedPaths, savedModes, boot, "console.log");
+            if (DisplayActive(savedId))
+            {
+                SaveCurrentConfig("console.log");
+                DeleteState();
+                RemoveRunOnce();
+                LastMessage = "Console Mode ended. Display layout restored.";
+                LastDetail = LastMessage;
+                return 0;
+            }
+
+            LastMessage = "Console Mode could not be restored automatically.";
+            LastDetail = "Windows error " + err + ": " + Win32Text(err);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            LastMessage = "Console Mode recovery failed: " + ex.Message;
+            LastDetail = ex.ToString();
+            return 1;
+        }
+    }
+
     static int ConsoleCommand(string[] args)
     {
         if (args.Length < 2)
-            return ShowError("Usage: Resolution.exe console on|off|status", "console.log");
+            return ShowError("Usage: Resolution.exe console on|off|status|recover", "console.log");
 
         string action = args[1].ToLowerInvariant();
         if (action == "status")
@@ -2369,6 +2601,7 @@ public static class Program
         int rc;
         if (action == "on") rc = ConsoleOn();
         else if (action == "off") rc = ConsoleOff();
+        else if (action == "recover") rc = ConsoleRecover();
         else return ShowError("Unknown console action: " + action, "console.log");
 
         Log("console.log", action + "  " + LastMessage + "\r\n" + LastDetail);
